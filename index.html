@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Circle Survival Game</title>
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: #111;
+        font-family: Arial, sans-serif;
+        color: white;
+      }
+
+      canvas {
+        display: block;
+        background: #181818;
+      }
+
+      #ui {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        font-size: 18px;
+        line-height: 1.5;
+        user-select: none;
+      }
+
+      #gameOver {
+        position: fixed;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        flex-direction: column;
+        background: rgba(0, 0, 0, 0.7);
+        color: white;
+        font-size: 36px;
+        text-align: center;
+      }
+
+      #gameOver button {
+        margin-top: 20px;
+        font-size: 22px;
+        padding: 10px 20px;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="ui">
+      <div>Score: <span id="score">0</span></div>
+      <div>HP: <span id="hp">100</span></div>
+      <div>Friends: <span id="friendCount">0</span></div>
+      <div>Missiles unlock at 5 kills</div>
+      <div>Green circles are friends</div>
+    </div>
+
+    <div id="gameOver">
+      <div>Game Over</div>
+      <div style="font-size: 22px">Refresh or press the button to restart</div>
+      <button onclick="restartGame()">Restart</button>
+    </div>
+
+    <script>
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+
+      const scoreEl = document.getElementById("score");
+      const hpEl = document.getElementById("hp");
+      const friendCountEl = document.getElementById("friendCount");
+      const gameOverEl = document.getElementById("gameOver");
+
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+
+      window.addEventListener("resize", () => {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+      });
+
+      const keys = {};
+
+      window.addEventListener("keydown", (e) => {
+        keys[e.key] = true;
+      });
+
+      window.addEventListener("keyup", (e) => {
+        keys[e.key] = false;
+      });
+
+      const WORLD_WIDTH = 5000;
+      const WORLD_HEIGHT = 5000;
+
+      let player;
+      let enemies;
+      let bullets;
+      let missiles;
+      let friends;
+      let score;
+      let gameOver;
+
+      let enemySpawnTimer;
+      let bulletTimer;
+      let missileTimer;
+
+      function resetGame() {
+        player = {
+          x: WORLD_WIDTH / 2,
+          y: WORLD_HEIGHT / 2,
+          r: 18,
+          speed: 4,
+          hp: 100,
+        };
+
+        enemies = [];
+        bullets = [];
+        missiles = [];
+        friends = [];
+        score = 0;
+        gameOver = false;
+
+        enemySpawnTimer = 0;
+        bulletTimer = 0;
+        missileTimer = 0;
+
+        spawnInitialFriends();
+
+        gameOverEl.style.display = "none";
+        updateUI();
+      }
+
+      function restartGame() {
+        resetGame();
+        requestAnimationFrame(gameLoop);
+      }
+
+      function updateUI() {
+        scoreEl.textContent = score;
+        hpEl.textContent = Math.max(0, Math.floor(player.hp));
+        friendCountEl.textContent = friends.filter(
+          (friend) => friend.recruited,
+        ).length;
+      }
+
+      function distance(a, b) {
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      }
+
+      function normalize(dx, dy) {
+        const len = Math.hypot(dx, dy);
+
+        if (len === 0) {
+          return { x: 0, y: 0 };
+        }
+
+        return {
+          x: dx / len,
+          y: dy / len,
+        };
+      }
+
+      function getCamera() {
+        return {
+          x: player.x - canvas.width / 2,
+          y: player.y - canvas.height / 2,
+        };
+      }
+
+      function worldToScreen(obj) {
+        const camera = getCamera();
+
+        return {
+          x: obj.x - camera.x,
+          y: obj.y - camera.y,
+        };
+      }
+
+      function spawnInitialFriends() {
+        for (let i = 0; i < 18; i++) {
+          friends.push({
+            x: Math.random() * WORLD_WIDTH,
+            y: Math.random() * WORLD_HEIGHT,
+            r: 15,
+            recruited: false,
+            missileTimer: Math.floor(Math.random() * 100),
+            followOffsetAngle: Math.random() * Math.PI * 2,
+            followDistance: 45 + Math.random() * 35,
+          });
+        }
+      }
+
+      function spawnEnemy() {
+        const camera = getCamera();
+        const margin = 120;
+        const side = Math.floor(Math.random() * 4);
+
+        let x;
+        let y;
+
+        if (side === 0) {
+          x = camera.x + Math.random() * canvas.width;
+          y = camera.y - margin;
+        } else if (side === 1) {
+          x = camera.x + canvas.width + margin;
+          y = camera.y + Math.random() * canvas.height;
+        } else if (side === 2) {
+          x = camera.x + Math.random() * canvas.width;
+          y = camera.y + canvas.height + margin;
+        } else {
+          x = camera.x - margin;
+          y = camera.y + Math.random() * canvas.height;
+        }
+
+        x = Math.max(0, Math.min(WORLD_WIDTH, x));
+        y = Math.max(0, Math.min(WORLD_HEIGHT, y));
+
+        enemies.push({
+          x,
+          y,
+          r: 16,
+          speed: 1.1 + Math.random() * 0.45,
+          hp: 2,
+        });
+      }
+
+      function getNearestEnemy(fromObject) {
+        let nearest = null;
+        let nearestDistance = Infinity;
+
+        for (const enemy of enemies) {
+          const d = distance(fromObject, enemy);
+
+          if (d < nearestDistance) {
+            nearest = enemy;
+            nearestDistance = d;
+          }
+        }
+
+        return nearest;
+      }
+
+      function getNearestUnrecruitedFriend() {
+        let nearest = null;
+        let nearestDistance = Infinity;
+
+        for (const friend of friends) {
+          if (friend.recruited) continue;
+
+          const d = distance(player, friend);
+
+          if (d < nearestDistance) {
+            nearest = friend;
+            nearestDistance = d;
+          }
+        }
+
+        return nearest;
+      }
+
+      function shootBullet() {
+        const target = getNearestEnemy(player);
+
+        if (!target) return;
+
+        const direction = normalize(target.x - player.x, target.y - player.y);
+
+        bullets.push({
+          x: player.x,
+          y: player.y,
+          r: 5,
+          speed: 8,
+          dx: direction.x,
+          dy: direction.y,
+          damage: 1,
+        });
+      }
+
+      function shootMissile(owner) {
+        if (score < 5 && owner === player) return;
+
+        const target = getNearestEnemy(owner);
+
+        if (!target) return;
+
+        const direction = normalize(target.x - owner.x, target.y - owner.y);
+
+        missiles.push({
+          x: owner.x,
+          y: owner.y,
+          r: 8,
+          speed: 4.8,
+          damage: 3,
+          turnStrength: 0.09,
+          dx: direction.x,
+          dy: direction.y,
+        });
+      }
+
+      function updatePlayer() {
+        let dx = 0;
+        let dy = 0;
+
+        if (keys["ArrowUp"]) dy -= 1;
+        if (keys["ArrowDown"]) dy += 1;
+        if (keys["ArrowLeft"]) dx -= 1;
+        if (keys["ArrowRight"]) dx += 1;
+
+        const movement = normalize(dx, dy);
+
+        player.x += movement.x * player.speed;
+        player.y += movement.y * player.speed;
+
+        player.x = Math.max(
+          player.r,
+          Math.min(WORLD_WIDTH - player.r, player.x),
+        );
+        player.y = Math.max(
+          player.r,
+          Math.min(WORLD_HEIGHT - player.r, player.y),
+        );
+      }
+
+      function updateFriends() {
+        let recruitedFriends = friends.filter((friend) => friend.recruited);
+
+        for (const friend of friends) {
+          if (
+            !friend.recruited &&
+            distance(player, friend) < player.r + friend.r
+          ) {
+            friend.recruited = true;
+            friend.followOffsetAngle = Math.random() * Math.PI * 2;
+            friend.followDistance = 50 + Math.random() * 50;
+          }
+        }
+
+        recruitedFriends = friends.filter((friend) => friend.recruited);
+
+        for (let i = 0; i < recruitedFriends.length; i++) {
+          const friend = recruitedFriends[i];
+
+          const orbitAngle =
+            friend.followOffsetAngle + performance.now() * 0.0005;
+          const targetX =
+            player.x + Math.cos(orbitAngle) * friend.followDistance;
+          const targetY =
+            player.y + Math.sin(orbitAngle) * friend.followDistance;
+
+          const direction = normalize(targetX - friend.x, targetY - friend.y);
+
+          friend.x += direction.x * 3.2;
+          friend.y += direction.y * 3.2;
+
+          friend.x = Math.max(
+            friend.r,
+            Math.min(WORLD_WIDTH - friend.r, friend.x),
+          );
+          friend.y = Math.max(
+            friend.r,
+            Math.min(WORLD_HEIGHT - friend.r, friend.y),
+          );
+
+          friend.missileTimer++;
+
+          if (friend.missileTimer >= 110) {
+            shootMissile(friend);
+            friend.missileTimer = 0;
+          }
+        }
+      }
+
+      function updateEnemies() {
+        for (const enemy of enemies) {
+          const direction = normalize(player.x - enemy.x, player.y - enemy.y);
+
+          enemy.x += direction.x * enemy.speed;
+          enemy.y += direction.y * enemy.speed;
+
+          if (distance(player, enemy) < player.r + enemy.r) {
+            player.hp -= 0.35;
+          }
+        }
+
+        if (player.hp <= 0) {
+          endGame();
+        }
+      }
+
+      function updateBullets() {
+        for (const bullet of bullets) {
+          bullet.x += bullet.dx * bullet.speed;
+          bullet.y += bullet.dy * bullet.speed;
+        }
+
+        bullets = bullets.filter((bullet) => {
+          return (
+            bullet.x > -100 &&
+            bullet.x < WORLD_WIDTH + 100 &&
+            bullet.y > -100 &&
+            bullet.y < WORLD_HEIGHT + 100
+          );
+        });
+      }
+
+      function updateMissiles() {
+        for (const missile of missiles) {
+          const target = getNearestEnemy(missile);
+
+          if (target) {
+            const desired = normalize(
+              target.x - missile.x,
+              target.y - missile.y,
+            );
+
+            missile.dx += (desired.x - missile.dx) * missile.turnStrength;
+            missile.dy += (desired.y - missile.dy) * missile.turnStrength;
+
+            const corrected = normalize(missile.dx, missile.dy);
+            missile.dx = corrected.x;
+            missile.dy = corrected.y;
+          }
+
+          missile.x += missile.dx * missile.speed;
+          missile.y += missile.dy * missile.speed;
+        }
+
+        missiles = missiles.filter((missile) => {
+          return (
+            missile.x > -150 &&
+            missile.x < WORLD_WIDTH + 150 &&
+            missile.y > -150 &&
+            missile.y < WORLD_HEIGHT + 150
+          );
+        });
+      }
+
+      function handleCollisions() {
+        for (const bullet of bullets) {
+          for (const enemy of enemies) {
+            if (distance(bullet, enemy) < bullet.r + enemy.r) {
+              bullet.dead = true;
+              enemy.hp -= bullet.damage;
+            }
+          }
+        }
+
+        for (const missile of missiles) {
+          for (const enemy of enemies) {
+            if (distance(missile, enemy) < missile.r + enemy.r) {
+              missile.dead = true;
+              enemy.hp -= missile.damage;
+            }
+          }
+        }
+
+        bullets = bullets.filter((bullet) => !bullet.dead);
+        missiles = missiles.filter((missile) => !missile.dead);
+
+        const before = enemies.length;
+        enemies = enemies.filter((enemy) => enemy.hp > 0);
+        const killed = before - enemies.length;
+
+        if (killed > 0) {
+          score += killed;
+        }
+      }
+
+      function updateTimers() {
+        enemySpawnTimer++;
+
+        // Slower enemy increase than before.
+        // Starts at about one enemy every 2 seconds.
+        // Slowly approaches about one enemy every 0.75 seconds.
+        const spawnRate = Math.max(45, 120 - score * 0.7);
+
+        if (enemySpawnTimer >= spawnRate) {
+          spawnEnemy();
+          enemySpawnTimer = 0;
+        }
+
+        bulletTimer++;
+
+        if (bulletTimer >= 20) {
+          shootBullet();
+          bulletTimer = 0;
+        }
+
+        missileTimer++;
+
+        if (missileTimer >= 95) {
+          shootMissile(player);
+          missileTimer = 0;
+        }
+      }
+
+      function drawCircleWorld(obj, color) {
+        const screen = worldToScreen(obj);
+
+        ctx.beginPath();
+        ctx.arc(screen.x, screen.y, obj.r, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
+
+      function drawWorldGrid() {
+        const camera = getCamera();
+        const gridSize = 200;
+
+        ctx.strokeStyle = "rgba(255,255,255,0.06)";
+        ctx.lineWidth = 1;
+
+        const startX = Math.floor(camera.x / gridSize) * gridSize;
+        const startY = Math.floor(camera.y / gridSize) * gridSize;
+
+        for (let x = startX; x < camera.x + canvas.width; x += gridSize) {
+          const screenX = x - camera.x;
+          ctx.beginPath();
+          ctx.moveTo(screenX, 0);
+          ctx.lineTo(screenX, canvas.height);
+          ctx.stroke();
+        }
+
+        for (let y = startY; y < camera.y + canvas.height; y += gridSize) {
+          const screenY = y - camera.y;
+          ctx.beginPath();
+          ctx.moveTo(0, screenY);
+          ctx.lineTo(canvas.width, screenY);
+          ctx.stroke();
+        }
+      }
+
+      function drawFriendArrow() {
+        const friend = getNearestUnrecruitedFriend();
+
+        if (!friend) return;
+
+        const screen = worldToScreen(friend);
+
+        const onScreen =
+          screen.x > 0 &&
+          screen.x < canvas.width &&
+          screen.y > 0 &&
+          screen.y < canvas.height;
+
+        if (onScreen) return;
+
+        const centerX = canvas.width / 2;
+        const centerY = canvas.height / 2;
+
+        const direction = normalize(friend.x - player.x, friend.y - player.y);
+
+        const arrowX =
+          centerX + direction.x * Math.min(canvas.width, canvas.height) * 0.42;
+        const arrowY =
+          centerY + direction.y * Math.min(canvas.width, canvas.height) * 0.42;
+
+        const angle = Math.atan2(direction.y, direction.x);
+
+        ctx.save();
+        ctx.translate(arrowX, arrowY);
+        ctx.rotate(angle);
+
+        ctx.fillStyle = "lime";
+
+        ctx.beginPath();
+        ctx.moveTo(22, 0);
+        ctx.lineTo(-14, -12);
+        ctx.lineTo(-8, 0);
+        ctx.lineTo(-14, 12);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.restore();
+
+        const d = Math.floor(distance(player, friend));
+
+        ctx.fillStyle = "white";
+        ctx.font = "16px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText(d + "m", arrowX, arrowY + 32);
+      }
+
+      function drawWorldBorder() {
+        const camera = getCamera();
+
+        ctx.strokeStyle = "rgba(255,255,255,0.25)";
+        ctx.lineWidth = 4;
+        ctx.strokeRect(-camera.x, -camera.y, WORLD_WIDTH, WORLD_HEIGHT);
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        drawWorldGrid();
+        drawWorldBorder();
+
+        for (const friend of friends) {
+          if (!friend.recruited) {
+            drawCircleWorld(friend, "lime");
+          }
+        }
+
+        for (const friend of friends) {
+          if (friend.recruited) {
+            drawCircleWorld(friend, "green");
+          }
+        }
+
+        drawCircleWorld(player, "yellow");
+
+        for (const enemy of enemies) {
+          drawCircleWorld(enemy, "purple");
+        }
+
+        for (const bullet of bullets) {
+          drawCircleWorld(bullet, "red");
+        }
+
+        for (const missile of missiles) {
+          drawCircleWorld(missile, "orange");
+        }
+
+        drawFriendArrow();
+      }
+
+      function endGame() {
+        gameOver = true;
+        gameOverEl.style.display = "flex";
+      }
+
+      function gameLoop() {
+        if (gameOver) return;
+
+        updatePlayer();
+        updateFriends();
+        updateTimers();
+        updateEnemies();
+        updateBullets();
+        updateMissiles();
+        handleCollisions();
+        updateUI();
+        draw();
+
+        requestAnimationFrame(gameLoop);
+      }
+
+      resetGame();
+      requestAnimationFrame(gameLoop);
+    </script>
+  </body>
+</html>
